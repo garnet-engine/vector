@@ -5,4 +5,5 @@ license: MIT
 description: Neutral paths and solid vector geometry for Garnet drawings
 dependencies:
   garnet-graphics:
-    path: ../graphics
+    github: garnet-engine/graphics
+    branch: main
