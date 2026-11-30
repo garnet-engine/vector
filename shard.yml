@@ -1,0 +1,8 @@
+name: garnet-vector
+version: 0.1.0
+crystal: ">= 1.19.1"
+license: MIT
+description: Neutral paths and solid vector geometry for Garnet drawings
+dependencies:
+  garnet-graphics:
+    path: ../graphics
