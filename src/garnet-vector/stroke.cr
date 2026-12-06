@@ -35,6 +35,162 @@ module Garnet::Vector
       builder.finish
     end
 
+    # Direct O(N) non-overlapping triangulation for common strokes (single
+    # straight segments and simple convex closed rings with miter joins),
+    # returning `nil` when general outline + scanbeam union is required.
+    def direct_mesh(path : Path, tolerance : Float64 = 0.1) : Graphics::Mesh?
+      return nil unless @dashes.empty?
+      contours = path.contours(tolerance)
+      return nil unless contours.size == 1
+      contour = contours[0]
+      return nil if contour.size < 2
+
+      pts = Array(Point).new(contour.size)
+      contour.each do |pt|
+        pts << pt if pts.empty? || pts.last != pt
+      end
+      return nil if pts.size < 2
+
+      radius = @width * 0.5
+      if pts.size == 2 && !@cap.round?
+        a, b = pts[0], pts[1]
+        dx = b[0] - a[0]
+        dy = b[1] - a[1]
+        len = ::Math.sqrt(dx * dx + dy * dy)
+        return nil if len < 1e-12
+        ux = dx / len
+        uy = dy / len
+        if @cap.square?
+          a = {a[0] - ux * radius, a[1] - uy * radius}
+          b = {b[0] + ux * radius, b[1] + uy * radius}
+        end
+        nx = -uy * radius
+        ny = ux * radius
+        positions = [
+          (a[0] + nx).to_f32, (a[1] + ny).to_f32,
+          (a[0] - nx).to_f32, (a[1] - ny).to_f32,
+          (b[0] - nx).to_f32, (b[1] - ny).to_f32,
+          (b[0] + nx).to_f32, (b[1] + ny).to_f32,
+        ]
+        uvs = Array(Float32).new(8, 0_f32)
+        indices = [0_u32, 1_u32, 2_u32, 0_u32, 2_u32, 3_u32]
+        return Graphics::Mesh.new(
+          Graphics::Stream(Float32).new(positions),
+          Graphics::Stream(Float32).new(uvs),
+          Graphics::Stream(UInt32).new(indices),
+        )
+      end
+
+      return nil unless @join.miter? && pts.size >= 4 && pts.first == pts.last
+      n = pts.size - 1
+      return nil if n < 3
+
+      # Verify simple convexity and collect unit edge directions.
+      dirs = Array(Point).new(n)
+      i = 0
+      while i < n
+        a = pts[i]
+        b = pts[i + 1]
+        dx = b[0] - a[0]
+        dy = b[1] - a[1]
+        len = ::Math.sqrt(dx * dx + dy * dy)
+        return nil if len < 1e-12
+        dirs << {dx / len, dy / len}
+        i += 1
+      end
+
+      sign = 0.0
+      x_flips = 0
+      y_flips = 0
+      prev_dx = 0.0
+      prev_dy = 0.0
+      i = 0
+      while i < n
+        d0 = dirs[i == 0 ? n - 1 : i - 1]
+        d1 = dirs[i]
+        cross = d0[0] * d1[1] - d0[1] * d1[0]
+        if cross.abs > 1e-12
+          if sign == 0.0
+            sign = cross
+          elsif sign * cross < 0.0
+            return nil
+          end
+        end
+        dx = d1[0]
+        dy = d1[1]
+        if dx.abs > 1e-12
+          x_flips += 1 if prev_dx != 0.0 && prev_dx * dx < 0.0
+          prev_dx = dx
+        end
+        if dy.abs > 1e-12
+          y_flips += 1 if prev_dy != 0.0 && prev_dy * dy < 0.0
+          prev_dy = dy
+        end
+        return nil if x_flips > 2 || y_flips > 2
+        i += 1
+      end
+      return nil if sign == 0.0
+
+      orient = sign > 0.0 ? 1.0 : -1.0
+      miter_limit_sq = @miter_limit * @miter_limit
+      outer = Array(Point).new(n)
+      inner = Array(Point).new(n)
+      i = 0
+      while i < n
+        d0 = dirs[i == 0 ? n - 1 : i - 1]
+        d1 = dirs[i]
+        n0x, n0y = orient * d0[1], -orient * d0[0]
+        n1x, n1y = orient * d1[1], -orient * d1[0]
+        denom = 1.0 + n0x * n1x + n0y * n1y
+        return nil if denom <= 1e-6 || (2.0 / denom) > miter_limit_sq
+        scale = radius / denom
+        ox = (n0x + n1x) * scale
+        oy = (n0y + n1y) * scale
+        p = pts[i]
+        outer << {p[0] + ox, p[1] + oy}
+        inner << {p[0] - ox, p[1] - oy}
+        i += 1
+      end
+
+      # Ensure no inner edge flipped or collapsed (would self-intersect).
+      i = 0
+      while i < n
+        j = i + 1 < n ? i + 1 : 0
+        ie_x = inner[j][0] - inner[i][0]
+        ie_y = inner[j][1] - inner[i][1]
+        d = dirs[i]
+        return nil if ie_x * d[0] + ie_y * d[1] <= 1e-6
+        i += 1
+      end
+
+      positions = Array(Float32).new(n * 4)
+      i = 0
+      while i < n
+        positions << outer[i][0].to_f32
+        positions << outer[i][1].to_f32
+        positions << inner[i][0].to_f32
+        positions << inner[i][1].to_f32
+        i += 1
+      end
+      indices = Array(UInt32).new(n * 6)
+      i = 0
+      while i < n
+        j = i + 1 < n ? i + 1 : 0
+        o0 = (i * 2).to_u32
+        i0 = o0 + 1_u32
+        o1 = (j * 2).to_u32
+        i1 = o1 + 1_u32
+        indices << o0 << i0 << o1
+        indices << o1 << i0 << i1
+        i += 1
+      end
+      Graphics::Mesh.new(
+        Graphics::Stream(Float32).new(positions),
+        Graphics::Stream(Float32).new(Array(Float32).new(n * 4, 0_f32)),
+        Graphics::Stream(UInt32).new(indices),
+      )
+    end
+
     private record Run, points : Array(Point), tangent : Point = {1.0, 0.0}
 
     private def runs(points : Array(Point)) : Array(Run)
@@ -170,7 +326,9 @@ module Garnet::Vector
     end
 
     def each_draw(tolerance : Float64, &block : Graphics::Draw ->)
-      Shape.new(@path.stroke_outline(@style, tolerance), @paint).each_draw(tolerance, &block)
+      if mesh = @path.stroke_mesh(@style, tolerance)
+        block.call(Graphics::Draw.new(mesh, Shape.material(@paint)))
+      end
     end
 
     def each_draw(tolerance : Float64, local_to_pixels : Garnet::Math::Mat4, &block : Graphics::Draw ->)
