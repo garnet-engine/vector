@@ -39,17 +39,17 @@ module Garnet::Vector
     # straight segments and simple convex closed rings with miter joins),
     # returning `nil` when general outline + scanbeam union is required.
     def direct_mesh(path : Path, tolerance : Float64 = 0.1) : Graphics::Mesh?
-      return nil unless @dashes.empty?
+      return unless @dashes.empty?
       contours = path.contours(tolerance)
-      return nil unless contours.size == 1
+      return unless contours.size == 1
       contour = contours[0]
-      return nil if contour.size < 2
+      return if contour.size < 2
 
       pts = Array(Point).new(contour.size)
       contour.each do |pt|
         pts << pt if pts.empty? || pts.last != pt
       end
-      return nil if pts.size < 2
+      return if pts.size < 2
 
       radius = @width * 0.5
       if pts.size == 2 && !@cap.round?
@@ -57,7 +57,7 @@ module Garnet::Vector
         dx = b[0] - a[0]
         dy = b[1] - a[1]
         len = ::Math.sqrt(dx * dx + dy * dy)
-        return nil if len < 1e-12
+        return if len < 1e-12
         ux = dx / len
         uy = dy / len
         if @cap.square?
@@ -81,9 +81,9 @@ module Garnet::Vector
         )
       end
 
-      return nil unless @join.miter? && pts.size >= 4 && pts.first == pts.last
+      return unless @join.miter? && pts.size >= 4 && pts.first == pts.last
       n = pts.size - 1
-      return nil if n < 3
+      return if n < 3
 
       # Verify simple convexity and collect unit edge directions.
       dirs = Array(Point).new(n)
@@ -94,7 +94,7 @@ module Garnet::Vector
         dx = b[0] - a[0]
         dy = b[1] - a[1]
         len = ::Math.sqrt(dx * dx + dy * dy)
-        return nil if len < 1e-12
+        return if len < 1e-12
         dirs << {dx / len, dy / len}
         i += 1
       end
@@ -113,7 +113,7 @@ module Garnet::Vector
           if sign == 0.0
             sign = cross
           elsif sign * cross < 0.0
-            return nil
+            return
           end
         end
         dx = d1[0]
@@ -126,10 +126,10 @@ module Garnet::Vector
           y_flips += 1 if prev_dy != 0.0 && prev_dy * dy < 0.0
           prev_dy = dy
         end
-        return nil if x_flips > 2 || y_flips > 2
+        return if x_flips > 2 || y_flips > 2
         i += 1
       end
-      return nil if sign == 0.0
+      return if sign == 0.0
 
       orient = sign > 0.0 ? 1.0 : -1.0
       miter_limit_sq = @miter_limit * @miter_limit
@@ -142,7 +142,7 @@ module Garnet::Vector
         n0x, n0y = orient * d0[1], -orient * d0[0]
         n1x, n1y = orient * d1[1], -orient * d1[0]
         denom = 1.0 + n0x * n1x + n0y * n1y
-        return nil if denom <= 1e-6 || (2.0 / denom) > miter_limit_sq
+        return if denom <= 1e-6 || (2.0 / denom) > miter_limit_sq
         scale = radius / denom
         ox = (n0x + n1x) * scale
         oy = (n0y + n1y) * scale
@@ -159,7 +159,7 @@ module Garnet::Vector
         ie_x = inner[j][0] - inner[i][0]
         ie_y = inner[j][1] - inner[i][1]
         d = dirs[i]
-        return nil if ie_x * d[0] + ie_y * d[1] <= 1e-6
+        return if ie_x * d[0] + ie_y * d[1] <= 1e-6
         i += 1
       end
 
