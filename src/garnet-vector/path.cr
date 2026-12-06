@@ -14,19 +14,51 @@ module Garnet::Vector
   record Command, verb : Verb, a : Point = {0.0, 0.0}, b : Point = {0.0, 0.0}, c : Point = {0.0, 0.0}, rotation : Float64 = 0.0, endpoint : Point? = nil
 
   class Path
+    # Shared lock for immutable path caches. Using a class-level lock avoids
+    # registering a Boehm GC finalizer (from `Thread::Mutex`) on every Path.
+    @@cache_lock = Thread::Mutex.new
+
     @commands : Array(Command)
-    @tessellations = {} of Tuple(FillRule, Int32) => Graphics::Mesh?
-    @outlines = {} of Tuple(Stroke, Int32) => Path
+    @tessellations : Hash(Tuple(FillRule, Int32), Graphics::Mesh?)? = nil
+    @outlines : Hash(Tuple(Stroke, Int32), Path)? = nil
+    @stroke_meshes : Hash(Tuple(Stroke, Int32), Graphics::Mesh?)? = nil
 
     # Stroke outline at a power-of-two tolerance, cached like `tessellation`.
     def stroke_outline(style : Stroke, tolerance : Float64) : Path
       bucket = ::Math.log2(tolerance).floor.to_i.clamp(-30, 30)
       key = {style, bucket}
-      if outline = @outlines[key]?
-        return outline
+      @@cache_lock.synchronize do
+        if outlines = @outlines
+          if outline = outlines[key]?
+            return outline
+          end
+        end
       end
-      @outlines.clear if @outlines.size >= 8
-      @outlines[key] = style.outline(self, 2.0 ** bucket)
+      computed = style.outline(self, 2.0 ** bucket)
+      @@cache_lock.synchronize do
+        outlines = @outlines ||= {} of Tuple(Stroke, Int32) => Path
+        outlines.clear if outlines.size >= 8
+        outlines[key] ||= computed
+      end
+    end
+
+    # Stroke triangulation at a power-of-two tolerance, using direct non-overlapping
+    # mesh construction when possible and falling back to `stroke_outline` + `tessellation`.
+    def stroke_mesh(style : Stroke, tolerance : Float64) : Graphics::Mesh?
+      bucket = ::Math.log2(tolerance).floor.to_i.clamp(-30, 30)
+      key = {style, bucket}
+      @@cache_lock.synchronize do
+        if meshes = @stroke_meshes
+          return meshes[key] if meshes.has_key?(key)
+        end
+      end
+      tol = 2.0 ** bucket
+      computed = style.direct_mesh(self, tol) || stroke_outline(style, tol).tessellation(FillRule::NonZero, tol)
+      @@cache_lock.synchronize do
+        meshes = @stroke_meshes ||= {} of Tuple(Stroke, Int32) => Graphics::Mesh?
+        meshes.clear if meshes.size >= 8
+        meshes[key] = computed
+      end
     end
 
     # Fill triangulation at a power-of-two tolerance no coarser than
@@ -35,9 +67,17 @@ module Garnet::Vector
     def tessellation(rule : FillRule, tolerance : Float64) : Graphics::Mesh?
       bucket = ::Math.log2(tolerance).floor.to_i.clamp(-30, 30)
       key = {rule, bucket}
-      return @tessellations[key] if @tessellations.has_key?(key)
-      @tessellations.clear if @tessellations.size >= 8
-      @tessellations[key] = Tessellator.mesh(self, rule, 2.0 ** bucket)
+      @@cache_lock.synchronize do
+        if tessellations = @tessellations
+          return tessellations[key] if tessellations.has_key?(key)
+        end
+      end
+      computed = Tessellator.mesh(self, rule, 2.0 ** bucket)
+      @@cache_lock.synchronize do
+        tessellations = @tessellations ||= {} of Tuple(FillRule, Int32) => Graphics::Mesh?
+        tessellations.clear if tessellations.size >= 8
+        tessellations[key] = computed
+      end
     end
 
     def initialize(commands : Enumerable(Command))
