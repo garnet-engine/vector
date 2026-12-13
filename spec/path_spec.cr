@@ -145,3 +145,12 @@ it "triangulates straight segment and convex closed strokes directly without ove
   V::Stroke.new(width: 20.0).direct_mesh(box).should be_nil
   box.stroke_mesh(V::Stroke.new(width: 20.0), 0.1).should_not be_nil
 end
+
+it "reuses the stroke mesh for repeated draws at the same tolerance" do
+  path = V::Path.build(&.round_rect(0.0, 0.0, 120.0, 40.0, 6.0))
+  stroked = V::StrokedShape.new(path, Garnet::Color::WHITE, V::Stroke.new(width: 1.5))
+  meshes = [] of Garnet::Graphics::Mesh
+  2.times { stroked.each_draw(0.1) { |draw| meshes << draw.mesh } }
+  meshes.size.should eq(2)
+  meshes[1].positions.should be(meshes[0].positions)
+end
