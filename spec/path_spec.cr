@@ -55,3 +55,15 @@ it "supports zero-length round and oriented square dashes without hanging on zer
   squares.contains?(2.5, 0.0).should be_true
   squares.contains?(1.8, 1.8).should be_false
 end
+
+it "caches StrokedShape tessellations across repeated draws at the same tolerance" do
+  path = V::Path.build(&.round_rect(0.0, 0.0, 120.0, 40.0, 6.0))
+  stroked = V::StrokedShape.new(path, Garnet::Color::WHITE, V::Stroke.new(width: 1.5))
+  first = nil.as(Garnet::Graphics::Draw?)
+  second = nil.as(Garnet::Graphics::Draw?)
+  stroked.each_draw(0.1) { |draw| first = draw }
+  stroked.each_draw(0.1) { |draw| second = draw }
+  first.should_not be_nil
+  second.should_not be_nil
+  second.not_nil!.mesh.positions.should be(first.not_nil!.mesh.positions)
+end

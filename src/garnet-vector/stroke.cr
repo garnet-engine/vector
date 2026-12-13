@@ -162,6 +162,9 @@ module Garnet::Vector
   end
 
   class StrokedShape < Graphics::Primitive
+    @cached_bucket : Int32? = nil
+    @cached_shape : Shape? = nil
+
     def initialize(@path : Path, @paint : Garnet::Color | Graphics::Gradient | Graphics::ImagePattern, @style : Stroke)
     end
 
@@ -170,7 +173,16 @@ module Garnet::Vector
     end
 
     def each_draw(tolerance : Float64, &block : Graphics::Draw ->)
-      Shape.new(@path.stroke_outline(@style, tolerance), @paint).each_draw(tolerance, &block)
+      bucket = ::Math.log2(tolerance).floor.to_i.clamp(-30, 30)
+      shape = if @cached_bucket == bucket && (cached = @cached_shape)
+                cached
+              else
+                built = Shape.new(@path.stroke_outline(@style, tolerance), @paint)
+                @cached_bucket = bucket
+                @cached_shape = built
+                built
+              end
+      shape.each_draw(tolerance, &block)
     end
 
     def each_draw(tolerance : Float64, local_to_pixels : Garnet::Math::Mat4, &block : Graphics::Draw ->)
